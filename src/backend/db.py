@@ -6,6 +6,7 @@ def get_db():
     if 'db' not in g:
         db = sqlite3.connect(current_app.config['DATABASE'], timeout=10)
         db.row_factory = sqlite3.Row
+        # Enforce foreign keys so events can't point to missing people or rooms
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('PRAGMA busy_timeout=10000')
         g.db = db
@@ -19,6 +20,8 @@ def close_db(error=None):
 
 
 def audit(action, user_id=None, target=None, outcome='accepted', commit=True):
+    # Security log
+    assert action and outcome in ('accepted', 'rejected')
     db = get_db()
     db.execute(
         'INSERT INTO audit_logs (user_id, action, timestamp, target, outcome, ip) '
@@ -45,6 +48,9 @@ def init_schema():
             'ip': 'TEXT',
         },
     }.items():
+        # f-string SQL is safe, table and column names are hardcoded,
+        # never from user input.
+        assert table in ('users', 'audit_logs')
         present = {row['name'] for row in db.execute(f'PRAGMA table_info({table})')}
         if present:
             for column, definition in columns.items():
@@ -57,6 +63,8 @@ def init_schema():
 
 
 def current_locations():
+    # Position comes from each person's latest event, not a stored cache.
+    # -1 = outside, 0 = gallery floor, >0 = room id.
     latest = get_db().execute('''
         SELECT e.person_id, e.room_id, e.event_type
         FROM gallery_events e

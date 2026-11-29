@@ -14,10 +14,14 @@ ROLES = ('guest', 'employee', 'admin')
 EVENT_TYPES = ('gallery_enter', 'room_enter', 'room_leave', 'gallery_leave')
 PAGE_MAX = 25
 
+# Checked when the username doesn't exist, so login takes the same time
+# either way (stops username guessing by timing).
 DUMMY_PASSWORD_HASH = generate_password_hash('not-a-real-account-password', method='scrypt')
 
 
 def role_required(*roles):
+    # login first, then the role must be in the allowed list.
+    assert roles and set(roles) <= set(ROLES), 'Unknown role in decorator'
     def decorate(func):
         @wraps(func)
         @login_required
@@ -30,19 +34,23 @@ def role_required(*roles):
 
 
 def get_integer(value, minimum=1):
+    # Whitelist: digits only, max 9 chars. No signs, spaces or huge numbers.
     if value is None or not re.fullmatch(r'[0-9]{1,9}', str(value)):
         abort(400)
     value = int(value)
     if value < minimum:
         abort(400)
+    assert minimum <= value < 10**9
     return value
 
 
 def pagination():
     page = get_integer(request.args.get('page', '1'))
     size = get_integer(request.args.get('size', '10'))
+    # Cap page size so one request can't dump the whole table.
     if size > PAGE_MAX:
         abort(400)
+    assert 1 <= size <= PAGE_MAX
     return page, size
 
 
@@ -68,6 +76,7 @@ def login():
     password = request.form.get('password', '')
     db = get_db()
     ip = request.remote_addr or 'unknown'
+    # Rate limit 1: max 20 failed logins per IP in 15 minutes.
     ip_failures = db.execute(
         "SELECT COUNT(*) FROM login_failures WHERE ip = ? "
         "AND attempted_at > datetime('now', '-15 minutes')",
@@ -76,11 +85,14 @@ def login():
     if ip_failures >= 20:
         audit('LOGIN_RATE_LIMITED', target='ip-limit', outcome='rejected')
         return render_template('login.html', error='Too many login attempts. Try again later.'), 429
+    # Validate input shape before touching the database.
     if not re.fullmatch(r'[a-z0-9_]{1,40}', username) or not 1 <= len(password) <= 128:
         db.execute('INSERT INTO login_failures (username, ip) VALUES (?, ?)', ('<invalid>', ip))
         db.commit()
         audit('LOGIN_FAILED', target='invalid-input', outcome='rejected')
         return render_template('login.html', error='Enter a valid username and password.'), 400
+    # Rate limit 2: max 5 tries per username from the same IP.
+    # Per IP, so an attacker can't lock the real owner out.
     username_failures = db.execute(
         "SELECT COUNT(*) FROM login_failures WHERE username = ? AND ip = ? "
         "AND attempted_at > datetime('now', '-15 minutes')",
@@ -93,14 +105,17 @@ def login():
     row = db.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
     stored_hash = row['password_hash'] if row is not None else DUMMY_PASSWORD_HASH
     password_ok = check_password_hash(stored_hash, password)
+    # Same error for wrong user and wrong password (no username leak).
     if row is None or not password_ok:
         db.execute('INSERT INTO login_failures (username, ip) VALUES (?, ?)', (username, ip))
         db.commit()
         audit('LOGIN_FAILED', row['id'] if row else None, target=username, outcome='rejected')
         return render_template('login.html', error='Invalid username or password.'), 401
 
+    assert row is not None and password_ok
     db.execute('DELETE FROM login_failures WHERE username = ?', (username,))
     db.commit()
+    # New clean session on login (prevents session fixation).
     session.clear()
     login_user(User(row))
     session.permanent = True
@@ -111,6 +126,7 @@ def login():
 @web.post('/logout')
 @login_required
 def logout():
+    # Bump the version so every copy of this user's cookie stops working.
     db = get_db()
     db.execute('UPDATE users SET session_version = session_version + 1 WHERE id = ?',
                (current_user.id,))
@@ -136,6 +152,7 @@ def dashboard():
 def occupancy():
     loc, rooms = locations_summary()
     people = []
+    # Guests see only counts; names are staff-only (privacy).
     if current_user.role in ('employee', 'admin'):
         for person in get_db().execute('SELECT id, name FROM persons ORDER BY id'):
             spot = loc.get(person['id'], -1)
@@ -164,6 +181,7 @@ def events():
         rooms = db.execute('SELECT id, name FROM rooms ORDER BY name').fetchall()
         return render_template('events.html', people=people, rooms=rooms, event_types=EVENT_TYPES)
 
+    # Reject unexpected form fields (whitelist).
     if set(request.form) - {'csrf_token', 'person_id', 'event_type', 'room_id'}:
         abort(400)
     person_id = get_integer(request.form.get('person_id'))
@@ -178,13 +196,17 @@ def events():
             abort(400)
         room_id = None
 
+    assert kind in EVENT_TYPES
+    assert (room_id is None) == (kind in ('gallery_enter', 'gallery_leave'))
     target = f'person:{person_id};event:{kind};room:{room_id}'
+    # Lock the DB so check + insert happen together (no race conditions).
     db.execute('BEGIN IMMEDIATE')
     person = db.execute('SELECT id FROM persons WHERE id = ?', (person_id,)).fetchone()
     room = (db.execute('SELECT id, capacity FROM rooms WHERE id = ?', (room_id,)).fetchone()
             if room_id is not None else None)
     loc = current_locations()
     before = loc.get(person_id, -1)
+    # State machine: each move is only valid from the right place.
     valid = bool(person)
     if kind == 'gallery_enter':
         valid = valid and before == -1
@@ -202,6 +224,9 @@ def events():
         return render_template('error.html', title='Movement rejected',
                                message='Movement rejected: invalid state, room or capacity.'), 409
 
+    assert person is not None
+    assert kind != 'room_enter' or before == 0
+    # Server sets who recorded it and when; the browser can't fake it.
     db.execute(
         'INSERT INTO gallery_events (person_id, room_id, event_type, recorded_by) VALUES (?, ?, ?, ?)',
         (person_id, room_id, kind, current_user.id),
@@ -223,6 +248,7 @@ def history():
     event_type = request.args.get('event_type', '')
     if event_type and event_type not in EVENT_TYPES:
         abort(400)
+    # Guests only see their own history
     if current_user.role == 'guest':
         if person_id is not None and person_id != current_user.person_id:
             abort(403)
@@ -232,6 +258,8 @@ def history():
                                    has_next=False, person_id=None,
                                    event_type=event_type, room_id=room_id,
                                    people=[], rooms=[])
+        assert person_id == current_user.person_id
+    # Query is built only from fixed text; user values go in ? placeholders.
     query = """SELECT e.id, e.timestamp, e.event_type, p.name AS person_name,
                       r.name AS room_name, u.username AS recorded_by
                FROM gallery_events e
@@ -248,6 +276,7 @@ def history():
     if event_type:
         filters.append('e.event_type = ?')
         values.append(event_type)
+    assert len(filters) == len(values)
     if filters:
         query += ' WHERE ' + ' AND '.join(filters)
     rows = db.execute(query + ' ORDER BY e.id DESC LIMIT ? OFFSET ?',
@@ -278,6 +307,7 @@ def create_person():
         abort(400)
     name = request.form.get('name', '').strip()
     kind = request.form.get('kind', '')
+    # Length limit + fixed kinds. HTML in names is escaped by Jinja on output.
     if not 1 <= len(name) <= 100 or kind not in ('guest', 'employee'):
         abort(400)
     db = get_db()
@@ -298,6 +328,7 @@ def create_user():
     password = request.form.get('password', '')
     role = request.form.get('role', '')
     person_value = request.form.get('person_id', '')
+    # Strict username format, 12+ char password, known role only.
     if not re.fullmatch(r'[a-z0-9_]{1,40}', username) or not 12 <= len(password) <= 128 or role not in ROLES:
         abort(400)
     person_id = get_integer(person_value) if person_value else None
@@ -305,6 +336,7 @@ def create_user():
     if person_id is not None and not db.execute('SELECT id FROM persons WHERE id = ?', (person_id,)).fetchone():
         abort(400)
     try:
+        # Only the scrypt hash is stored, never the password.
         db.execute(
             'INSERT INTO users (username, password_hash, role, person_id) VALUES (?, ?, ?, ?)',
             (username, generate_password_hash(password, method='scrypt'), role, person_id),
@@ -326,9 +358,11 @@ def change_role(user_id):
     role = request.form.get('role', '')
     if role not in ROLES:
         abort(400)
+    # Admins can't change their own role.
     if user_id == current_user.id:
-        abort(403)  
+        abort(403)
     db = get_db()
+    # Lock, then re-check the actor is still admin (two admins at once).
     db.execute('BEGIN IMMEDIATE')
     actor = db.execute('SELECT role FROM users WHERE id = ?', (current_user.id,)).fetchone()
     if actor is None or actor['role'] != 'admin':
@@ -338,11 +372,14 @@ def change_role(user_id):
     if target is None:
         db.rollback()
         abort(404)
+    # Never remove the last admin.
     if target['role'] == 'admin' and role != 'admin':
         count = db.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0]
         if count <= 1:
             db.rollback()
             abort(409)
+        assert count >= 2
+    # Bump session version: the target must log in again with the new role.
     db.execute('UPDATE users SET role = ?, session_version = session_version + 1 WHERE id = ?',
                (role, user_id))
     audit('ADMIN_ROLE_CHANGE', current_user.id, target=f'user:{user_id};role:{role}', commit=False)

@@ -26,6 +26,7 @@ def create_app(test_config=None):
         template_folder=str(ROOT / 'src/frontend/templates'),
         static_folder=str(ROOT / 'src/frontend/static'),
     )
+    # Safe defaults.
     app.config.update(
         SECRET_KEY='',
         DATABASE=str(instance / 'week6.db'),
@@ -33,20 +34,23 @@ def create_app(test_config=None):
         SESSION_COOKIE_SAMESITE='Lax',
         SESSION_COOKIE_SECURE=False, 
         PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
-        MAX_CONTENT_LENGTH=16 * 1024,
+        MAX_CONTENT_LENGTH=16 * 1024,  # Reject huge requests (DoS).
         DEBUG=False,
     )
     app.config.from_pyfile('config.py', silent=True)
     if test_config is not None:
         app.config.update(test_config)
+    # Refuse to start with a missing or weak secret key (it signs session cookies).
     if not isinstance(app.config['SECRET_KEY'], str) or len(app.config['SECRET_KEY']) < 32:
         raise RuntimeError('Run tools/setup_local.py to generate a local secret key.')
+    assert not app.config['DEBUG'] or app.config.get('TESTING'), 'Debug mode leaks internals'
 
     app.teardown_appcontext(close_db)
     login_manager.init_app(app)
     login_manager.login_view = 'web.login'
-    csrf.init_app(app)
+    csrf.init_app(app)  # CSRF token required on every POST.
 
+    # Default deny: every page needs login except the few listed here.
     @app.before_request
     def default_deny_unauthenticated():
         if request.endpoint in ('web.index', 'web.login', 'static', None):
@@ -57,18 +61,22 @@ def create_app(test_config=None):
 
     @login_manager.user_loader
     def load_user(session_id):
+        # Strictly parse the "id:version" value; reject anything odd.
         user_id, _, version = str(session_id).partition(':')
         if not user_id.isascii() or not user_id.isdigit() or not version.isascii() or not version.isdigit():
             return None
         if len(user_id) > 9 or len(version) > 9:
             return None
         row = get_db().execute('SELECT * FROM users WHERE id = ?', (int(user_id),)).fetchone()
+        # Old version = session was revoked (logout or role change).
         if row is None or row['session_version'] != int(version):
             return None
+        assert row['id'] == int(user_id)
         return User(row)
 
     @app.after_request
     def harden_headers(response):
+        # Browser protections: no sniffing, no framing, no inline scripts (XSS).
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['Referrer-Policy'] = 'no-referrer'
@@ -82,6 +90,7 @@ def create_app(test_config=None):
 
     @app.errorhandler(403)
     def forbidden(error):
+        # Log denied access, but show the user only a generic message.
         try:
             audit('ACCESS_DENIED', current_user.id if current_user.is_authenticated else None,
                   target=request.path, outcome='rejected')
@@ -95,6 +104,7 @@ def create_app(test_config=None):
 
     @app.errorhandler(500)
     def server_error(error):
+        # Undo half-done writes and hide the stack trace from the user.
         try:
             get_db().rollback()
         except Exception:
@@ -124,6 +134,7 @@ def create_app(test_config=None):
                 person_id = {'guest': 1, 'employee': 2, 'admin': None}[role]
                 if person_id and db.execute('SELECT id FROM users WHERE person_id = ?', (person_id,)).fetchone():
                     person_id = None
+                # scrypt: slow, salted hash
                 db.execute(
                     'INSERT INTO users (username, password_hash, role, person_id) VALUES (?, ?, ?, ?)',
                     (username, generate_password_hash(password, method='scrypt'), role, person_id),

@@ -10,4 +10,7 @@ class User(UserMixin):
         self.session_version = row['session_version']
 
     def get_id(self):
+        # Session id includes a version number.
+        # Bumping the version (logout, role change) kills all old sessions.
+        assert isinstance(self.id, int) and isinstance(self.session_version, int)
         return f'{self.id}:{self.session_version}'
