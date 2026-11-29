@@ -2,12 +2,12 @@ import re
 import sqlite3
 from functools import wraps
 
-from flask import Blueprint, abort, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .db import audit, current_locations, get_db
-from .users import User
+from .users import DEMO_USERNAMES, User
 
 web = Blueprint('web', __name__)
 ROLES = ('guest', 'employee', 'admin')
@@ -20,7 +20,7 @@ DUMMY_PASSWORD_HASH = generate_password_hash('not-a-real-account-password', meth
 
 
 def role_required(*roles):
-    # login first, then the role must be in the allowed list.
+    # Access control: login first, then the role must be in the allowed list.
     assert roles and set(roles) <= set(ROLES), 'Unknown role in decorator'
     def decorate(func):
         @wraps(func)
@@ -105,14 +105,20 @@ def login():
     row = db.execute('SELECT * FROM users WHERE username = ?', (username,)).fetchone()
     stored_hash = row['password_hash'] if row is not None else DUMMY_PASSWORD_HASH
     password_ok = check_password_hash(stored_hash, password)
-    # Same error for wrong user and wrong password (no username leak).
-    if row is None or not password_ok:
+    # Disabled accounts, and demo accounts in production, can't log in.
+    # Hash is still checked above, so timing stays the same.
+    blocked = row is not None and (
+        not row['is_active']
+        or (current_app.config['GALLERY_ENV'] == 'production' and username in DEMO_USERNAMES)
+    )
+    # Same error for wrong user, wrong password or blocked (no username leak).
+    if row is None or not password_ok or blocked:
         db.execute('INSERT INTO login_failures (username, ip) VALUES (?, ?)', (username, ip))
         db.commit()
         audit('LOGIN_FAILED', row['id'] if row else None, target=username, outcome='rejected')
         return render_template('login.html', error='Invalid username or password.'), 401
 
-    assert row is not None and password_ok
+    assert row is not None and password_ok and row['is_active']
     db.execute('DELETE FROM login_failures WHERE username = ?', (username,))
     db.commit()
     # New clean session on login (prevents session fixation).
@@ -374,7 +380,8 @@ def change_role(user_id):
         abort(404)
     # Never remove the last admin.
     if target['role'] == 'admin' and role != 'admin':
-        count = db.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0]
+        # Count only active admins; a disabled admin can't manage anything.
+        count = db.execute("SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1").fetchone()[0]
         if count <= 1:
             db.rollback()
             abort(409)
