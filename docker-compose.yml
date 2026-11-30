@@ -5,4 +5,10 @@ services:
       - '127.0.0.1:5678:8000'
     volumes:
       - ./instance:/app/instance
+    # Values come from the shell or an ignored .env file (see .env.example).
+    # Empty secret = fall back to instance/config.py.
+    environment:
+      GALLERY_ENV: ${GALLERY_ENV:-development}
+      GALLERY_SECRET_KEY: ${GALLERY_SECRET_KEY:-}
+      GALLERY_COOKIE_SECURE: ${GALLERY_COOKIE_SECURE:-false}
     restart: unless-stopped

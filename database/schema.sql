@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('guest', 'employee', 'admin')),
     person_id INTEGER UNIQUE REFERENCES persons(id),
     -- Bumped on logout and role change; older session cookies stop working.
-    session_version INTEGER NOT NULL DEFAULT 0
+    session_version INTEGER NOT NULL DEFAULT 0,
+    -- 0 = disabled account (can't log in). Used to turn off demo accounts.
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (

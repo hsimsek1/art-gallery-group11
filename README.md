@@ -45,6 +45,41 @@ To test:
 
 GitHub Actions runs the same suite for pushes and pull requests. Local test dependencies are listed in `requirements-dev.txt`.
 
+## Environment variables
+
+Configuration is read in this order (later wins): code defaults → `instance/config.py` → **environment variables** → test config (pytest only). Secrets are never in source code or git; `.env`, `instance/` and `local-credentials.txt` are ignored.
+
+| Variable | Values | Purpose |
+| --- | --- | --- |
+| `GALLERY_ENV` | `development` (default), `testing`, `production` | Any other value refuses to start (fail safe) |
+| `GALLERY_SECRET_KEY` | 32+ characters | Signs session cookies; overrides `SECRET_KEY` |
+| `GALLERY_DATABASE` | file path | Separate SQLite database per environment |
+| `GALLERY_COOKIE_SECURE` | `true` / `false` | HTTPS-only session cookie; anything else is rejected |
+
+`production` enforces extra rules at startup: `GALLERY_COOKIE_SECURE=true`, no debug or testing mode, `seed` is disabled, and the demo accounts (`guest11`, `employee11`, `admin11`) cannot log in even if they still exist.
+
+PowerShell example (current session only):
+
+```powershell
+$env:GALLERY_ENV = "development"
+$env:GALLERY_SECRET_KEY = (.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))")
+.\.venv\Scripts\python.exe -m flask --app src.backend run --host=127.0.0.1 --port=5678
+```
+
+For Docker, copy `.env.example` to `.env`; Compose reads it automatically.
+
+## Disabling default (demo) accounts before release
+
+The demo accounts exist only for local testing. Before a release:
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app src.backend init-db                  # adds the is_active column if missing
+.\.venv\Scripts\python.exe -m flask --app src.backend create-admin <your_name>  # password is typed hidden, 12+ chars
+.\.venv\Scripts\python.exe -m flask --app src.backend disable-demo-accounts
+```
+
+`disable-demo-accounts` refuses to run until another active admin exists (so nobody gets locked out), sets `is_active = 0`, bumps `session_version` so open demo sessions end immediately, and writes an audit entry. Disabled accounts get the same generic login error as a wrong password. Accounts are disabled, not deleted, so event history that references them stays intact.
+
 ## Local container deployment (Week 9)
 
 From a checkout where `tools/setup_local.py`, `init-db` and `seed` have already been run, install Docker Engine and run:
