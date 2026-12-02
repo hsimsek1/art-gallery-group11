@@ -38,5 +38,3 @@ The browser posts one of `gallery_enter`, `gallery_leave`, `room_enter`, `room_l
 ## Error and privacy behavior
 
 The app returns controlled HTML for 403/404/500. `413` means body over 16 KiB. Unauthenticated protected routes redirect to login. All guest event history is scoped to a server-linked person; a guest without a linked person receives zero events. Every database value in a query is bound with `?`, HTML is escaped by Jinja, and state writes require CSRF. Security headers include CSP, nosniff, and frame denial.
-
-This describes the **intended implementation**; it is not a claim that the instructor's correctness oracle has passed.

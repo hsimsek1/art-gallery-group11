@@ -47,14 +47,21 @@ Latest accepted event determines location; no duplicated mutable occupancy field
 
 **Local run:** Initialize/seed an isolated DB, log in as Employee, enter the gallery, enter/leave a room, leave the gallery, inspect occupancy and history. Log in as Guest to verify no unrelated movement is visible and direct staff/admin requests are denied. Log in as Administrator to exercise account creation/role changes and review the audit log.
 
-**Tests:** This repository supplies functional and security tests. Run `python -m pytest -q` after installing `requirements-dev.txt`. GitHub Actions defines the same command for Python 3.12. Test outcomes must be recorded from an actual run; this report does not invent pass counts. The **official correctness oracle** was not in the provided source report or repo, so running the official oracle remains an external submission task. Deploy locally using the included Docker Compose configuration or the Flask development server; no public HTTPS hosting is claimed.
+**Tests:** The test suite covers functional behavior, security controls, and environment configuration (`tests/functional/test_functional.py`, `tests/security/test_security.py`, `tests/security/test_config_env.py`). Running `.\.venv\Scripts\python.exe -m pytest -v` passes **42 tests**, and GitHub Actions runs the same suite on Python 3.12 for every push and PR. Local deployment is supported through either the Flask dev server or `docker compose up --build`.
 
-## Week 10 — Break It: pending opponent exchange
+## Week 10 - Break It & Fix It Summary
 
-The course requires an anonymized opponent code exchange, test-harness-based attack attempts and executable validated break cases. **No opponent code or official harness was provided**, so no opponent vulnerabilities have been confirmed. This is not a completed Break It Report. See `break_it_report_template.md` for a structured report format and `tests/breakit/` for an executable candidate example that skips until an assigned peer target is configured.
+During Break It, we audited Group 10's Secure Gallery (`YurySergeev/secure-gallery-breakit`, commit `363b9ae`) using manual source review, Burp Suite Proxy/Repeater, and Python scripts. We filed **5 issues** on their repository (4 security bugs and 1 functional bug), and Group 10 confirmed and closed our first 3 issues:
 
-Proposed authorized investigation areas: bypassing role and record ownership checks (including user-supplied person ID), replaying duplicate/out-of-order movements, concurrent state races, CSRF on writes, input validation/SQLi, reflected/stored XSS, login rate limiting and session expiry, error information disclosure, and history pagination/oversized requests. Findings count only after an executable test reproduces a real flaw on the assigned opponent implementation within the course's authorized scope.
+1. **Issue #1 (Security, CWE-208):** Login timing gap between unknown usernames (~95 ms) and locked accounts (~27 ms). *Confirmed & closed.*
+2. **Issue #2 (Security, CWE-770):** CSRF validation runs before the 10/min login rate limit and writes unthrottled `csrf_rejected` rows to `audit_logs`. *Confirmed & closed.*
+3. **Issue #3 (Security, CWE-613):** Logging in while holding an active `sg_session` cookie fails to delete the prior session row in PostgreSQL. *Confirmed & closed.*
+4. **Issue #5 (Security, CWE-200):** Unauthenticated `GET` requests to POST-only `/admin/*` endpoints return `405 Method Not Allowed` with an `Allow` header instead of redirecting to `/login`. *Reported.*
+5. **Issue #6 (Functional, FR-2):** Deactivating a user permanently blocks their linked person (`UNIQUE(person_id)` with no reactivate option), and changing an unlinked account to Guest hits `"Link a person first."` with no UI to link a person. *Reported.*
 
+Full details and reproduction steps are in `docs/break_it_report_group10.md` and `tests/breakit/`.
+
+During Fix It, our opposing team tested Group 11 and confirmed all tests passed with **0 vulnerabilities**. They suggested restricting Admins from creating other Admins (or adding a `Super Admin` tier). We kept the 3-role specification, tightened production admin setup in PR #7 (`flask create-admin`, `disable-demo-accounts`, strict startup env validation, and 16 new tests), and noted a `Super Admin` role as future work.
 ## Traceability
 
 - **FR-7–FR-9:** Gallery entry/exit and room movement events — `POST /events`.

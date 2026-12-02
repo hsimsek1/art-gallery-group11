@@ -83,6 +83,36 @@ We manually reviewed all 10 backend modules (`src/backend/app/*.py`), database s
 
 ---
 
-## 3. Additional Hardening Observations (Informational / Non-Breaking)
-- **No Admin Account Unlock:** Unauthenticated callers can trigger a 15-minute lockout on any known account (`LOCK_AFTER = 5`), and `admin.py` exposes no admin unlock route (Threat T10 notes 15-minute expiry as the mitigation).
-- **Dual-Admin Concurrent Demotion Edge Case:** `admin.py:111–138` prevents self-demotion/deactivation (`u["id"] == g.user["id"]`), but does not check remaining active admin count if two admins concurrently deactivate each other.
+### Finding 4 - Logged-Out Requests to POST-Only Admin Routes Return 405 Instead of Redirecting (GitHub Issue #5)
+- **Affected Component / Endpoint:** `src/backend/app/auth.py` (line 55) and `src/backend/app/__init__.py` (lines 84-87) - e.g. `GET /admin/users/1/deactivate`, `GET /admin/users/1/role`, `GET /logout`
+- **Severity:** Low/Medium (CWE-200: Exposure of Sensitive Information; violates SR-3)
+- **Executable Test Case:** `tests/breakit/test_break_04_unauth_method_oracle.py`
+- **Issue & Root Cause:** `enforce_login()` skips authentication whenever `request.endpoint is None`. Flask leaves `request.endpoint` as `None` both for missing paths (`404`) and for valid routes hit with the wrong HTTP method (`405`). Because the `405` handler also sends an `Allow` header, an unauthenticated user can probe endpoints and distinguish nonexistent paths (`404`), protected GET routes (`302 -> /login`), and POST-only admin actions (`405` with `Allow: OPTIONS, POST`).
+- **Observed Evidence:** Confirmed via both Python script and Burp Suite Repeater (0 cookies sent): `GET /admin/users/1/deactivate` returned `HTTP/1.1 405 METHOD NOT ALLOWED` with `Allow: OPTIONS, POST`.
+- **Recommended Mitigation:** Redirect unauthenticated callers to `/login` before letting `405 Method Not Allowed` pass through, allowing only `/login`, `/health-flag`, and `/static/*` without a session.
+
+---
+
+## 3. Functional / Correctness Finding (1x Correctness Weight)
+
+### Finding 5 - Deactivated Users Permanently Lock Out Their Person, and "Link a person first." Has No UI (GitHub Issue #6)
+- **Affected Component / Endpoint:** `POST /admin/users`, `POST /admin/users/<id>/role` (`src/backend/app/admin.py`, lines 113-114, 125-144; `database/schema.sql`, line 19)
+- **Severity:** Medium - Functional / Correctness Bug (FR-2)
+- **Executable Test Case:** `tests/breakit/test_break_05_admin_user_deadends.py`
+- **Issue & Root Cause:**
+  1. `users.person_id` has a table-wide `UNIQUE` constraint (`one_account_per_person`) that stays enforced even after `is_active` is set to `false`. Because there is no reactivate or unlink action, deactivating an account like `old.staff` (Carmen Diaz) permanently prevents creating a replacement account for that person (`409: That person already has an account.`).
+  2. On `/admin/users`, the role dropdown lets an admin attempt to switch an unlinked employee/admin account to `Guest`, which fails with `409: Link a person first.` even though there is no page or control to link a person to an existing user.
+- **Observed Evidence:** Confirmed in the browser on `/admin/users` and via automated script (`409 Conflict` on both paths).
+- **Recommended Mitigation:** Add a reactivate/unlink workflow (or use a partial unique index `WHERE is_active`), and either add a person-linking control on `/admin/users` or hide `Guest` for unlinked accounts.
+
+---
+
+## 4. GitHub Issue Tracking Summary
+
+| Group 10 GitHub Issue | Category | Status |
+| --- | --- | --- |
+| `#1` Login lockout timing leak | Security (CWE-208) | Confirmed & closed by Group 10 |
+| `#2` Missing-CSRF POSTs bypass login rate limit & flood `audit_logs` | Security (CWE-770) | Confirmed & closed by Group 10 |
+| `#3` Re-login does not revoke prior active session | Security (CWE-613) | Confirmed & closed by Group 10 |
+| `#5` Logged-out `GET` to POST-only admin routes leaks `405` + `Allow` | Security (CWE-200) | Filed on GitHub |
+| `#6` Deactivated user lockout & `"Link a person first."` UI dead-end | Functional (FR-2) | Filed on GitHub |
