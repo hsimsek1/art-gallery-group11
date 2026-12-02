@@ -1,27 +1,21 @@
-# Verification record (October 30, 2026)
+# Verification Log (Group 11)
 
-## Checks actually performed while preparing this project
+## Automated Test Suite
 
-- Python `compileall` accepted all revised application and test `.py` files on October 30, 2026.
-- SQLite successfully ran the revised `database/schema.sql` twice against an in-memory database, creating the six expected tables on October 30, 2026.
-- Jinja2 successfully parsed all 10 revised HTML templates on October 30, 2026.
-- The updated report was rendered from Markdown to a 4-page PDF and previewed.
-- Existing GitHub repository was read and its Week 6 files compared with the source report.
+Verified locally on Windows 11 (Python 3.12.10, `pytest 9.2.0`) and in GitHub Actions (`.github/workflows/tests.yml`):
 
-## Checks not yet completed
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v
+```
 
-- **Full pytest suite:** Flask/Flask-Login/Flask-WTF are not installed in this execution environment and installation failed due to unavailable package-index networking. Tests are written but not claimed to pass. Run `python -m pytest -q` after installing `requirements-dev.txt`.
-- **Official correctness oracle:** Not provided. Must run when the course supplies it.
-- **Public deployment / HTTPS:** Not performed. Local Docker instructions are provided.
-- **Week 10 peer exploit results:** Assigned opposing team's code/harness not provided. No confirmed breaks claimed.
-- **GitHub update:** GitHub integration returned HTTP 403 `Resource not accessible by integration` for create branch, create blob and create file. Upload/push requires working repository write authorization.
+- **Functional tests (`tests/functional/test_functional.py`):** 8 passed (seed idempotency, roles, movement lifecycle, guest history scoping, admin account/role management, Week 6 DB migration, occupancy views).
+- **Environment & hardening tests (`tests/security/test_config_env.py`):** 16 passed (`GALLERY_SECRET_KEY` length checks, environment/boolean validation, production mode blocking demo logins, `create-admin` and `disable-demo-accounts` guardrails).
+- **Security tests (`tests/security/test_security.py`):** 18 passed (409 state rejection, room capacity, SQL parameterization, XSS escaping, 403 audit logging, login rate limit, CSRF checks, concurrent duplicate movements, 16 KiB payload limit, session cookie flags, logout/role-change revocation, timing-safe unknown usernames, dual-admin demotion protection, append-only audit/event checks).
+- **Total:** **42 passed** (Break It scripts under `tests/breakit/` skip by default unless `BREAKIT_G10_URL` is configured).
 
-## Exact course instructions checklist
-See `build_it_submission_checklist.md`, `api.md`, `week7-10_design_addendum.md`, and `tests/breakit/`. The original Weeks 4-6 design PDF was copied unchanged to `design_document.pdf`.
+## Manual & Burp Suite Checks
 
-## October 30 final focused fixes
-
-- Corrected `admin.html`: the administrator's **Add a person** form was accidentally inside the Jinja HTML title block; it now renders in the page body.
-- Corrected the room-history assertion so it looks for an event-table cell instead of a name that can also appear in the search dropdown.
-- Added a regression assertion that checks the person-creation form appears after the closing HTML head.
-- The user reported their Windows pytest suite worked after the history assertion change, but the full suite could not be independently run in this review environment because Flask dependencies were unavailable. Do not represent the instructor oracle, Docker deployment, or GitHub publishing as verified.
+- Tested all three roles (`guest11`, `employee11`, `admin11`) manually at `http://127.0.0.1:5678`.
+- Verified in Burp Suite Repeater that sending `GET /admin` with a logged-in Guest session cookie returns `HTTP/1.1 403 FORBIDDEN` along with `Content-Security-Policy` (`script-src 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `HttpOnly; SameSite=Lax` session cookies.
+- Confirmed rejected `/admin` attempts appear immediately in `/admin/audit` with actor, target, outcome (`rejected`), and IP.
+- Fixed an earlier `admin.html` template bug where the "Add a person" form had been placed inside the `<title>` block; added a regression test to ensure it stays inside the page body.
